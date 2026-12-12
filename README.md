@@ -2,7 +2,9 @@
 
 Edited by ChatGPT Codex (GPT-6).
 
-Fourth Axis is a browser simulator for exploring a four-dimensional neighborhood. The main view shows a three-dimensional slice through your viewpoint. The minimap shows your position in the X–Z plane and marks landmarks on nearby W layers.
+Fourth Axis is a browser simulator for exploring a four-dimensional neighborhood. The main view combines a three-dimensional slice through your viewpoint with four parallel slices. The minimap shows your position in the X–Z plane and marks landmarks on nearby W layers.
+
+Use **Slice range** to set the farthest distance on either side of the reference slice. The default is ±3 units and the maximum is ±6. Two slices on each side sample the midpoint and the edge of that range. Farther slices contribute less opacity and color. Set the slider to **Single** to see just the reference slice. The slices follow the camera as it turns in 4D.
 
 Start a local server from this directory and open `http://localhost:8000` in a browser with WebGL enabled.
 

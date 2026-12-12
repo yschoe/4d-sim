@@ -82,10 +82,7 @@ export function sphere(center, radius, hex) {
   return { kind: 'sphere', center, radius, color: rgb(hex), material: 0 };
 }
 
-export function sliceBox(shape, frame) {
-  const points = shape.vertices.map(vertex => cameraPoint(vertex, frame));
-  if (points.every(point => point[3] > EPSILON) || points.every(point => point[3] < -EPSILON)) return [];
-
+function sliceBox(points, normals, offset) {
   const facets = Array.from({ length: 8 }, () => []);
   function addPoint(vertex, membership) {
     const point = vertex.slice(0, 3);
@@ -93,14 +90,14 @@ export function sliceBox(shape, frame) {
   }
 
   for (const [index, point] of points.entries()) {
-    if (Math.abs(point[3]) <= EPSILON) addPoint(point, cornerFacets[index]);
+    if (Math.abs(point[3] - offset) <= EPSILON) addPoint(point, cornerFacets[index]);
   }
 
   for (const [a, b, membership] of edges) {
     const start = points[a];
     const end = points[b];
-    const d0 = start[3];
-    const d1 = end[3];
+    const d0 = start[3] - offset;
+    const d1 = end[3] - offset;
     if (Math.abs(d0) <= EPSILON || Math.abs(d1) <= EPSILON || d0 * d1 >= 0) continue;
     addPoint(mix(start, end, d0 / (d0 - d1)), membership);
   }
@@ -109,11 +106,10 @@ export function sliceBox(shape, frame) {
   for (const [index, vertices] of facets.entries()) {
     if (vertices.length < 3) continue;
     const sign = index % 2 ? 1 : -1;
-    const axis = shape.basis[index >> 1];
-    const projectedNormal = frame.basis.slice(0, 3).map(direction => sign * dot(axis, direction));
-    if (Math.hypot(...projectedNormal) <= EPSILON) continue;
+    const axis = normals[index >> 1];
+    if (Math.hypot(...axis) <= EPSILON) continue;
 
-    const normal = unit(projectedNormal);
+    const normal = scale(axis, sign);
     // A plane can contain a facet of the slice along two coincident box facets.
     if (faces.some(face => face.vertices.length === vertices.length && vertices.every(vertex => face.vertices.includes(vertex)))) continue;
     const center = scale(vertices.reduce(add), 1 / vertices.length);
@@ -127,11 +123,24 @@ export function sliceBox(shape, frame) {
   return faces;
 }
 
-export function sliceSphere(shape, frame) {
-  const center = cameraPoint(shape.center, frame);
-  const radiusSquared = shape.radius ** 2 - center[3] ** 2;
-  if (radiusSquared <= EPSILON) return null;
-  return { center: center.slice(0, 3), radius: Math.sqrt(radiusSquared) };
+export function createSliceSampler(shape, frame) {
+  // Parallel planes differ only in their fourth camera coordinate.
+  if (shape.kind === 'sphere') {
+    const [x, y, z, distance] = cameraPoint(shape.center, frame);
+    const center = [x, y, z];
+    return offset => {
+      const radiusSquared = shape.radius ** 2 - (distance - offset) ** 2;
+      return radiusSquared > EPSILON ? { center, radius: Math.sqrt(radiusSquared) } : null;
+    };
+  }
+
+  const points = shape.vertices.map(vertex => cameraPoint(vertex, frame));
+  const distances = points.map(point => point[3]);
+  const min = Math.min(...distances) - EPSILON;
+  const max = Math.max(...distances) + EPSILON;
+  const spatialAxes = frame.basis.slice(0, 3);
+  const normals = shape.basis.map(axis => unit(spatialAxes.map(direction => dot(axis, direction))));
+  return offset => offset < min || offset > max ? [] : sliceBox(points, normals, offset);
 }
 
 export function createNeighborhood() {

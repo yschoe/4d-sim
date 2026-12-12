@@ -13,6 +13,8 @@ const headingMeter = document.querySelector('#heading-meter');
 const headingValue = document.querySelector('#heading-value');
 const coordinates = ['x', 'y', 'z', 'w'].map(axis => document.querySelector(`#position-${axis}`));
 const renderButtons = document.querySelectorAll('[data-mode]');
+const rangeControl = document.querySelector('#slice-range');
+const rangeValue = document.querySelector('#slice-distance');
 
 const world = createNeighborhood();
 const player = createPose();
@@ -205,6 +207,13 @@ for (const button of renderButtons) {
   });
 }
 
+rangeControl.addEventListener('input', () => {
+  const range = rangeControl.valueAsNumber;
+  rangeValue.textContent = range ? `±${range.toFixed(1)}` : 'Single';
+  rangeControl.setAttribute('aria-valuetext', range ? `${range} units on either side of the reference slice` : 'Single slice');
+  sceneDirty = true;
+});
+
 scene.addEventListener('webglcontextlost', event => {
   event.preventDefault();
   renderScene = undefined;
@@ -227,7 +236,7 @@ function frame(time) {
   move(previousTime === undefined ? 0 : Math.min((time - previousTime) / 1000, .15));
   previousTime = time;
   if (sceneDirty && renderScene) {
-    renderScene(world.shapes, cameraFrame(freeView ?? player), wireframe);
+    renderScene(world.shapes, cameraFrame(freeView ?? player), wireframe, rangeControl.valueAsNumber);
     sceneDirty = false;
   }
   if (navigationDirty) {

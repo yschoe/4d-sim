@@ -60,6 +60,20 @@ h1 { font-size: 23px; font-weight: 690; letter-spacing: -.045em; line-height: 1.
 
 .brand p { margin-top: 5px; color: var(--muted); font-size: 13px; }
 
+.display-controls { display: flex; align-items: center; gap: 18px; }
+
+.slice-control { display: grid; gap: 5px; width: 148px; }
+
+.slice-control-label { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+
+.slice-control-label label { color: var(--muted); font-size: 12px; }
+
+.slice-control-label output { color: var(--accent); font: 11px var(--mono); }
+
+#slice-range { width: 100%; height: 14px; margin: 0; accent-color: var(--accent); }
+
+#slice-range:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
 .render-controls {
   display: flex;
   gap: 4px;
@@ -293,6 +307,12 @@ h2 { font-size: 14px; font-weight: 650; }
   .workspace { grid-template-columns: 1fr; }
   .viewport { height: clamp(340px, 57dvh, 600px); }
   .navigation { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 10px; }
+}
+
+@media (max-width: 510px) {
+  .app-header { flex-wrap: wrap; gap: 14px; }
+  .display-controls { flex: 1 1 100%; justify-content: space-between; gap: 10px; }
+  .slice-control { flex: 0 1 148px; min-width: 0; }
 }
 
 @media (max-width: 440px) {

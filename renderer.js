@@ -1,4 +1,4 @@
-import { add, cross, dot, scale, sliceBox, sliceSphere, subtract, unit } from './geometry.js';
+import { add, createSliceSampler, cross, dot, scale, subtract, unit } from './geometry.js';
 
 const vertexSource = `
   attribute vec3 aPosition;
@@ -55,6 +55,48 @@ const fragmentSource = `
   }
 `;
 
+const sliceOffsets = [0, -.5, .5, -1, 1];
+
+const compositeVertexSource = `
+  attribute vec2 aPosition;
+  varying vec2 vUV;
+
+  void main() {
+    vUV = aPosition * 0.5 + 0.5;
+    gl_Position = vec4(aPosition, 0.0, 1.0);
+  }
+`;
+
+const compositeFragmentSource = `
+  #ifdef GL_FRAGMENT_PRECISION_HIGH
+  precision highp float;
+  #else
+  precision mediump float;
+  #endif
+
+  uniform sampler2D uSlices[5];
+  varying vec2 vUV;
+
+  vec4 contribution(vec4 sampleColor, vec4 reference, float weight, float saturation) {
+    // Keep coincident surfaces from fading just because several planes intersect them.
+    float difference = smoothstep(0.02, 0.08, length(sampleColor.rgb - reference.rgb));
+    float opacity = weight * sampleColor.a * mix(1.0, difference, reference.a);
+    float luminance = dot(sampleColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+    vec3 color = mix(vec3(luminance), sampleColor.rgb, saturation);
+    return vec4(color * opacity, opacity);
+  }
+
+  void main() {
+    vec4 reference = texture2D(uSlices[0], vUV);
+    vec4 neighbors = contribution(texture2D(uSlices[1], vUV), reference, 0.16, 0.55)
+                   + contribution(texture2D(uSlices[2], vUV), reference, 0.16, 0.55)
+                   + contribution(texture2D(uSlices[3], vUV), reference, 0.07, 0.25)
+                   + contribution(texture2D(uSlices[4], vUV), reference, 0.07, 0.25);
+    float referenceOpacity = reference.a * (1.0 - neighbors.a);
+    gl_FragColor = vec4(reference.rgb * referenceOpacity, referenceOpacity) + neighbors;
+  }
+`;
+
 function compile(gl, type, source) {
   const shader = gl.createShader(type);
   gl.shaderSource(shader, source);
@@ -67,7 +109,7 @@ function compile(gl, type, source) {
   return shader;
 }
 
-function createProgram(gl) {
+function createProgram(gl, vertexSource, fragmentSource) {
   const vertex = compile(gl, gl.VERTEX_SHADER, vertexSource);
   const fragment = compile(gl, gl.FRAGMENT_SHADER, fragmentSource);
   const program = gl.createProgram();
@@ -78,6 +120,64 @@ function createProgram(gl) {
   gl.deleteShader(fragment);
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
   return program;
+}
+
+function createSliceCompositor(gl) {
+  const program = createProgram(gl, compositeVertexSource, compositeFragmentSource);
+  const position = gl.getAttribLocation(program, 'aPosition');
+  const samplers = gl.getUniformLocation(program, 'uSlices[0]');
+  const triangle = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, triangle);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+
+  const framebuffer = gl.createFramebuffer();
+  const depth = gl.createRenderbuffer();
+  const textures = sliceOffsets.map(() => gl.createTexture());
+  let textureWidth = 0;
+  let textureHeight = 0;
+
+  function bind(width, height) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    if (textureWidth === width && textureHeight === height) return;
+    textureWidth = width;
+    textureHeight = height;
+
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_STENCIL, width, height);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_STENCIL_ATTACHMENT, gl.RENDERBUFFER, depth);
+    gl.activeTexture(gl.TEXTURE0);
+    for (const texture of textures) {
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    }
+  }
+
+  function selectLayer(index) {
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, textures[index], 0);
+  }
+
+  function paint() {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.disable(gl.DEPTH_TEST);
+    gl.useProgram(program);
+    gl.bindBuffer(gl.ARRAY_BUFFER, triangle);
+    gl.enableVertexAttribArray(position);
+    gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
+
+    for (const [index, texture] of textures.entries()) {
+      gl.activeTexture(gl.TEXTURE0 + index);
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+    }
+    gl.uniform1iv(samplers, sliceOffsets.map((_, index) => index));
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.disableVertexAttribArray(position);
+  }
+
+  return { bind, selectLayer, paint };
 }
 
 function sphereMesh(rings, sectors) {
@@ -126,7 +226,12 @@ function sphereMesh(rings, sectors) {
     }
   }
 
-  return { vertices, faces, edges };
+  const shadedFaces = faces.map(indices => {
+    const [a, b, c] = indices.map(index => vertices[index]);
+    const normal = unit(cross(subtract(b, a), subtract(c, a)));
+    return { indices, normal: dot(normal, a) > 0 ? normal : scale(normal, -1) };
+  });
+  return { vertices, faces: shadedFaces, edges };
 }
 
 const orbMesh = sphereMesh(9, 16);
@@ -145,8 +250,8 @@ function appendVertex(buffer, point, color, material = 0) {
   buffer.push(...point, ...color, material);
 }
 
-function appendBox(triangles, lines, shape, frame, light, wireframe) {
-  const faces = sliceBox(shape, frame);
+function appendBox(triangles, lines, shape, faces, light, wireframe) {
+  if (!faces.length) return;
   const seenEdges = new Map();
   const edgeColor = brightColor(shape.color);
   for (const { vertices, normal } of faces) {
@@ -172,8 +277,7 @@ function appendBox(triangles, lines, shape, frame, light, wireframe) {
   }
 }
 
-function appendSphere(triangles, lines, shape, frame, light, wireframe) {
-  const section = sliceSphere(shape, frame);
+function appendSphere(triangles, lines, shape, section, light, wireframe) {
   if (!section) return;
   const points = orbMesh.vertices.map(vertex => add(section.center, scale(vertex, section.radius)));
 
@@ -186,12 +290,9 @@ function appendSphere(triangles, lines, shape, frame, light, wireframe) {
     return;
   }
 
-  for (const [a, b, c] of orbMesh.faces) {
-    const center = orbMesh.vertices[a];
-    const normal = unit(cross(subtract(orbMesh.vertices[b], center), subtract(orbMesh.vertices[c], center)));
-    const outward = dot(normal, center) > 0 ? normal : scale(normal, -1);
-    const color = litColor(shape.color, outward, light);
-    for (const point of [points[a], points[b], points[c]]) appendVertex(triangles, point, color);
+  for (const { indices, normal } of orbMesh.faces) {
+    const color = litColor(shape.color, normal, light);
+    for (const index of indices) appendVertex(triangles, points[index], color);
   }
 }
 
@@ -210,21 +311,15 @@ export function createRenderer(canvas) {
   const gl = canvas.getContext('webgl', { antialias: true });
   if (!gl) throw new Error('WebGL is unavailable.');
 
-  const program = createProgram(gl);
+  const program = createProgram(gl, vertexSource, fragmentSource);
+  const compositor = createSliceCompositor(gl);
   const buffer = gl.createBuffer();
   const attributes = ['aPosition', 'aColor', 'aMaterial'].map(name => gl.getAttribLocation(program, name));
   const uniforms = Object.fromEntries(['uFocus', 'uAspect', 'uOrigin', 'uFrame', 'uFog'].map(name => {
     return [name, gl.getUniformLocation(program, name)];
   }));
 
-  gl.useProgram(program);
-  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-  gl.enable(gl.DEPTH_TEST);
   gl.depthFunc(gl.LEQUAL);
-  for (const [index, attribute] of attributes.entries()) {
-    gl.enableVertexAttribArray(attribute);
-    gl.vertexAttribPointer(attribute, index === 2 ? 1 : 3, gl.FLOAT, false, 28, index * 12);
-  }
 
   function draw(bufferData, type) {
     if (!bufferData.length) return;
@@ -232,25 +327,53 @@ export function createRenderer(canvas) {
     gl.drawArrays(type, 0, bufferData.length / 7);
   }
 
-  return (shapes, frame, wireframe) => {
-    const [width, height] = resizeCanvas(canvas);
-    const light = frame.basis.slice(0, 3).map(axis => dot(axis, sunlight));
+  function paintSlice(samples, frame, light, wireframe, offset) {
     const triangles = [];
     const lines = [];
 
-    for (const shape of shapes) {
-      if (shape.kind === 'sphere') appendSphere(triangles, lines, shape, frame, light, wireframe);
-      else appendBox(triangles, lines, shape, frame, light, wireframe);
+    for (const { shape, sample } of samples) {
+      const section = sample(offset);
+      if (shape.kind === 'sphere') appendSphere(triangles, lines, shape, section, light, wireframe);
+      else appendBox(triangles, lines, shape, section, light, wireframe);
     }
 
-    gl.viewport(0, 0, width, height);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    gl.uniform1f(uniforms.uFocus, 1 / Math.tan(frame.fov * Math.PI / 360));
-    gl.uniform1f(uniforms.uAspect, width / height);
-    gl.uniform3fv(uniforms.uOrigin, frame.position.slice(0, 3));
-    gl.uniformMatrix3fv(uniforms.uFrame, false, frame.basis.slice(0, 3).flatMap(axis => axis.slice(0, 3)));
-    gl.uniform3fv(uniforms.uFog, wireframe ? [.12, .20, .20] : [.62, .74, .65]);
+    const origin = add(frame.position, scale(frame.basis[3], offset));
+    gl.uniform3fv(uniforms.uOrigin, origin.slice(0, 3));
     draw(triangles, gl.TRIANGLES);
     draw(lines, gl.LINES);
+  }
+
+  return (shapes, frame, wireframe, range = 0) => {
+    const [width, height] = resizeCanvas(canvas);
+    const axes = frame.basis.slice(0, 3);
+    const light = axes.map(axis => dot(axis, sunlight));
+    const samples = shapes.map(shape => ({ shape, sample: createSliceSampler(shape, frame) }));
+
+    gl.viewport(0, 0, width, height);
+    gl.enable(gl.DEPTH_TEST);
+    gl.useProgram(program);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    for (const [index, attribute] of attributes.entries()) {
+      gl.enableVertexAttribArray(attribute);
+      gl.vertexAttribPointer(attribute, index === 2 ? 1 : 3, gl.FLOAT, false, 28, index * 12);
+    }
+    gl.uniform1f(uniforms.uFocus, 1 / Math.tan(frame.fov * Math.PI / 360));
+    gl.uniform1f(uniforms.uAspect, width / height);
+    gl.uniformMatrix3fv(uniforms.uFrame, false, axes.flatMap(axis => axis.slice(0, 3)));
+    gl.uniform3fv(uniforms.uFog, wireframe ? [.12, .20, .20] : [.62, .74, .65]);
+
+    if (!range) {
+      paintSlice(samples, frame, light, wireframe, 0);
+      return;
+    }
+
+    compositor.bind(width, height);
+    for (const [index, offset] of sliceOffsets.entries()) {
+      compositor.selectLayer(index);
+      paintSlice(samples, frame, light, wireframe, offset * range);
+    }
+    for (const attribute of attributes) gl.disableVertexAttribArray(attribute);
+    compositor.paint();
   };
 }

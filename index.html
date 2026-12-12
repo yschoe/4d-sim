@@ -18,16 +18,25 @@
           <p>4D neighborhood simulator</p>
         </div>
       </div>
-      <div class="render-controls" aria-label="Rendering mode" role="group">
-        <button type="button" data-mode="solid" aria-pressed="true">Solid</button>
-        <button type="button" data-mode="wireframe" aria-pressed="false">Wireframe</button>
+      <div class="display-controls">
+        <div class="slice-control">
+          <div class="slice-control-label">
+            <label for="slice-range">Slice range</label>
+            <output id="slice-distance" for="slice-range" aria-live="off">±3.0</output>
+          </div>
+          <input id="slice-range" type="range" min="0" max="6" step="0.5" value="3" aria-valuetext="3 units on either side of the reference slice">
+        </div>
+        <div class="render-controls" aria-label="Rendering mode" role="group">
+          <button type="button" data-mode="solid" aria-pressed="true">Solid</button>
+          <button type="button" data-mode="wireframe" aria-pressed="false">Wireframe</button>
+        </div>
       </div>
     </header>
 
     <div class="workspace">
       <section class="explorer" aria-label="Neighborhood explorer">
         <div class="viewport" id="viewport">
-          <canvas id="scene" aria-label="Interactive three-dimensional slice of the four-dimensional neighborhood"></canvas>
+          <canvas id="scene" aria-label="Interactive view of three-dimensional slices of the four-dimensional neighborhood"></canvas>
           <div class="view-badge"><span aria-hidden="true"></span><output id="view-mode">First person</output></div>
           <div class="reticle" aria-hidden="true"></div>
           <div class="scene-message">
